@@ -13,7 +13,36 @@ import type { JSONSchema4 } from 'json-schema'
 import { fromSchema } from '../utils/openapi-schema-to-json-schema-wrapper.js'
 
 const COMPONENT_REF_REGEXP =
-  /#\/components\/(callbacks|examples|headers|links|parameters|requestBodies|responses|schemas|securitySchemes)\/[^"]+/g
+  /^#\/components\/(?:callbacks|examples|headers|links|parameters|requestBodies|responses|schemas|securitySchemes)\/([^/]+)(\/.*)?$/
+
+const toFilename = (name: string) =>
+  _trimStart(filenamify(name, { replacement: '-' }), '-')
+
+// Rewrite internal component $refs to the file written for the referenced
+// component, keeping any JSON Pointer sub-path as a fragment. Only `$ref`
+// values are touched, so `#/components/...` text in descriptions is preserved.
+const rewriteComponentRefs = (node: unknown): void => {
+  if (Array.isArray(node)) {
+    node.forEach(rewriteComponentRefs)
+    return
+  }
+  if (node === null || typeof node !== 'object') {
+    return
+  }
+
+  const record = node as Record<string, unknown>
+  if (typeof record.$ref === 'string') {
+    const match = COMPONENT_REF_REGEXP.exec(record.$ref)
+    if (match) {
+      const [, componentName, subPath = ''] = match
+      const filename = toFilename(componentName)
+      record.$ref = `${filename}.json${subPath ? `#${subPath}` : ''}`
+    }
+  }
+
+  Object.values(record).forEach(rewriteComponentRefs)
+}
+
 const INVALID_URI_CHARS_REGEXP = /[^a-zA-Z0-9\-._~:/?#[\]@!$&'()*+,;=]/g
 
 export const adaptSchema = (
@@ -42,16 +71,12 @@ const processSchema = (
     // to just use its key, so go into the parsed schema and get the
     // actual name so the files are more easily identifiable
     const name = isArray ? value.name : key
-    const filename = _trimStart(filenamify(name, { replacement: '-' }), '-')
+    const filename = toFilename(name)
 
     adaptSchema(value, name, filename)
 
-    let schemaAsString = JSON.stringify(value, null, 2)
-    const refs = schemaAsString.match(COMPONENT_REF_REGEXP)
-    refs?.forEach(ref => {
-      const refName = ref.split('/').slice(-1)
-      schemaAsString = schemaAsString.replace(ref, `${refName}.json`)
-    })
+    rewriteComponentRefs(value)
+    const schemaAsString = JSON.stringify(value, null, 2)
 
     const destinationDir = path.join(schemasPath, definitionKeyword)
     const destinationPath = path.join(destinationDir, `${filename}.json`)
